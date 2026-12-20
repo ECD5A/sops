@@ -1,0 +1,99 @@
+name: Dependency security scan
+
+on:
+  push:
+    branches-ignore:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: github.repository == 'ECD5A/sops' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.77.0
+          archive=trivy_0.77.0_Linux-64bit.tar.gz
+          curl --fail --location --silent --show-error \
+            "https://github.com/aquasecurity/trivy/releases/download/${version}/${archive}" \
+            --output "$RUNNER_TEMP/$archive"
+          echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  '"$RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" trivy
+
+      - name: Scan dependency manifests with Trivy
+        id: trivy
+        continue-on-error: true
+        run: "$RUNNER_TEMP/trivy fs --scanners vuln --include-dev-deps --exit-code 0 ."
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      - name: Check reachable Go vulnerabilities
+        id: govulncheck
+        continue-on-error: true
+        run: govulncheck ./...
+
+      - name: Install cargo-audit
+        working-directory: functional-tests
+        run: cargo install --locked --version 0.24.0 cargo-audit
+
+      - name: Audit Rust dependencies
+        id: cargo_audit
+        working-directory: functional-tests
+        continue-on-error: true
+        run: cargo audit --file Cargo.lock
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@486fec2a3ea2626afcd8c7e9208b4f515078dd7e # v4.37.3
+        with:
+          languages: go
+          queries: security-extended
+
+      - name: Build Go code for CodeQL
+        run: |
+          make vendor
+          make install
+
+      - name: Analyze Go code with CodeQL
+        uses: github/codeql-action/analyze@486fec2a3ea2626afcd8c7e9208b4f515078dd7e # v4.37.3
+        with:
+          category: "/language:go/dependency-security"
+
+      - name: Report scanner results
+        if: always()
+        env:
+          TRIVY_OUTCOME: ${{ steps.trivy.outcome }}
+          GOVULNCHECK_OUTCOME: ${{ steps.govulncheck.outcome }}
+          CARGO_AUDIT_OUTCOME: ${{ steps.cargo_audit.outcome }}
+        run: |
+          {
+            echo '## Dependency security scan'
+            echo
+            echo '| Scanner | Result |'
+            echo '| --- | --- |'
+            echo "| Trivy (Go and Rust dependency advisories) | $TRIVY_OUTCOME |"
+            echo "| govulncheck (reachable Go vulnerabilities) | $GOVULNCHECK_OUTCOME |"
+            echo "| cargo-audit (RustSec advisories) | $CARGO_AUDIT_OUTCOME |"
+            echo '| CodeQL (Go security queries) | See Code scanning alerts |'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
