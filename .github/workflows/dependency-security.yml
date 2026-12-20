@@ -56,7 +56,7 @@ jobs:
 
       - name: Install cargo-audit
         working-directory: functional-tests
-        run: cargo install --locked --version 0.24.0 cargo-audit
+        run: cargo install --locked --version 0.23.0 cargo-audit
 
       - name: Audit Rust dependencies
         id: cargo_audit
